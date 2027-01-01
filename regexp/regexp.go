@@ -772,9 +772,21 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 		} else {
 			end = len(b)
 		}
+		// One worker does all the searches, if nobody takes it in between. Go's
+		// compiler puts this loop into its callers as long as it is no longer
+		// and has no defer. That saves a call for each match.
+		var w *dfaWorker
+		if re.onepass == nil && re.useDFA(end, ncap) {
+			w = getDFAWorker()
+			dfaWorkers.pool.Put(w) // nobody gets it while it is busy
+		}
 		var matches []int
 		for pos, prevMatchEnd := 0, -1; pos <= end; {
-			matches = re.find(nil, b, s, pos, ncap, matches[:0])
+			if w == nil {
+				matches = re.find(nil, b, s, pos, ncap, matches[:0])
+			} else {
+				matches = re.findNext(w, b, s, pos, matches[:0])
+			}
 			if len(matches) == 0 {
 				break
 			}
@@ -806,6 +818,11 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 			prevMatchEnd = matches[1]
 
 			if accept {
+				if w != nil {
+					// The code that yield runs may search too, take long, or
+					// never come back.
+					w.busy.Store(false)
+				}
 				if !yield(re.pad(matches)) {
 					return
 				}
@@ -814,7 +831,13 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 						return
 					}
 				}
+				if w != nil {
+					w = w.again()
+				}
 			}
+		}
+		if w != nil {
+			w.busy.Store(false)
 		}
 	}
 }

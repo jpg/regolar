@@ -12,7 +12,8 @@ import (
 
 // A dfa runs all the threads of the NFA as one state, which it looks up in a
 // table, so it reads each rune once. It makes a state when a search first meets
-// it. It says only whether there is a match.
+// it. It says where the match ends that Go prefers, or with edges, when it reads
+// backwards from there, where that match starts.
 type dfa struct {
 	_        [128]byte
 	prog     *syntax.Prog
@@ -21,8 +22,10 @@ type dfa struct {
 	prefix   string // every match starts with it, if d is not anchored
 	rare     int    // the place of its rarest byte
 	worker   *dfaWorker
-	classes  runeClasses
-	stride   uint32 // columns of the table: one for each class, then the edge
+	classes  *runeClasses // shared with starts
+	edges    *reversed    // the program's edges backwards, or nil
+	starts   *dfa         // the DFA that reads backwards, or nil
+	stride   uint32       // columns of the table: one for each class, then the edges
 
 	// A state is named by the index of its row, so that finding the next
 	// state takes one addition. Row 0 is not used: a next state of 0 is
@@ -64,6 +67,9 @@ const (
 // So it is a flag on the step to the next state: there is a match up to the place
 // before the rune just read.
 const hit = 1 << 31
+
+// The table's last columns are for the edge of the text to search. Behind it is
+// the end of the whole text or, backwards, a rune of one of the contexts.
 
 // A context is what comes before a rune, as far as assertions can tell.
 const (
@@ -145,21 +151,31 @@ func asks(p *syntax.Prog) []bool {
 	return asks
 }
 
-// newDFA returns a DFA for re.
-func newDFA(re *Regexp, w *dfaWorker) *dfa {
+// newDFA returns a DFA for re. It reads backwards if forward is given.
+func newDFA(re *Regexp, w *dfaWorker, forward *dfa) *dfa {
 	d := &dfa{prog: re.prog, worker: w}
 	d.anchored = re.cond&syntax.EmptyBeginText != 0
 	d.jump = deadRow
-	d.classes.init(re.prog)
-	d.stride = uint32(len(d.classes.rep)) + 1
-	d.asks = asks(re.prog)
-	if re.prefix != "" && !d.anchored {
-		d.prefix, d.rare = re.prefix, int(re.prefixRare)
-		d.jump = firstRow
+	if forward != nil {
+		d.classes = forward.classes
+		d.edges = reverse(re.prog)
+		d.asks = forward.asks
+		d.stride = uint32(len(d.classes.rep) + len(contextRune))
+		d.base = 512 + d.edges.size()
+	} else {
+		d.classes = new(runeClasses)
+		d.classes.init(re.prog)
+		d.stride = uint32(len(d.classes.rep)) + 1
+		// The program too, since d may be all that keeps it.
+		d.asks = asks(re.prog)
+		d.base = 1024 + 41*len(re.prog.Inst) + d.classes.size()
+		if re.prefix != "" && !d.anchored {
+			d.prefix, d.rare = re.prefix, int(re.prefixRare)
+			d.jump = firstRow
+		}
 	}
 	d.jump *= d.stride
-	// The program too, since d may be all that keeps it.
-	d.base = 1024 + 41*len(re.prog.Inst) + d.classes.size() + firstRow*2*4*int(d.stride+8)
+	d.base += firstRow * 2 * 4 * int(d.stride+8)
 	d.size = d.base
 	w.used += d.size
 	d.clear()
@@ -228,9 +244,12 @@ func (d *dfa) follow(set *threadSet, pc uint32, cond syntax.EmptyOp) (matched bo
 func (d *dfa) startIn(context uint32) uint32 {
 	for range 2 {
 		if d.start[context] == unknownRow {
-			if d.anchored {
+			switch {
+			case d.edges != nil:
+				d.start[context] = d.row(context, d.edges.matches)
+			case d.anchored:
 				d.start[context] = d.row(context, []uint32{uint32(d.prog.Start)})
-			} else {
+			default:
 				d.start[context] = d.row(context|searching, nil)
 			}
 		}
@@ -248,23 +267,32 @@ func (d *dfa) step(from, class uint32) uint32 {
 	r, edge := rune(-1), int(class) >= len(d.classes.rep)
 	if !edge {
 		r = d.classes.rep[class]
+	} else if d.edges != nil {
+		r = contextRune[int(class)-len(d.classes.rep)]
 	}
 	s := d.states[from/d.stride]
 	set, after := &d.worker.set, &d.worker.after
 	set.dense, after.dense = set.dense[:0], after.dense[:0]
 	flags := s.context & searching
 	// Both runes around this place are known, so it is known which assertions hold.
-	cond := syntax.EmptyOpContext(contextRune[s.context&^searching], r)
 	var matched bool
-	for _, pc := range d.pcs[s.start:s.end] {
-		matched = matched || d.follow(set, pc, cond)
-	}
-	if flags != 0 {
-		matched = matched || d.follow(set, uint32(d.prog.Start), cond)
-	}
-	for _, pc := range set.dense {
-		if inst := &d.prog.Inst[pc]; r >= 0 && readsRune(inst) && inst.MatchRune(r) {
-			after.add(inst.Out)
+	if other := contextRune[s.context&^searching]; d.edges != nil {
+		matched = d.stepBack(d.pcs[s.start:s.end], r, edge, syntax.EmptyOpContext(r, other))
+	} else {
+		cond := syntax.EmptyOpContext(other, r)
+		for _, pc := range d.pcs[s.start:s.end] {
+			matched = matched || d.follow(set, pc, cond)
+		}
+		if flags != 0 {
+			matched = matched || d.follow(set, uint32(d.prog.Start), cond)
+		}
+		if matched {
+			flags = 0 // the threads left are for matches that Go likes better
+		}
+		for _, pc := range set.dense {
+			if inst := &d.prog.Inst[pc]; r >= 0 && readsRune(inst) && inst.MatchRune(r) {
+				after.add(inst.Out)
+			}
 		}
 	}
 	next := deadRow * d.stride
@@ -295,7 +323,8 @@ func (d *dfa) row(context uint32, threads []uint32) uint32 {
 	if len(threads) == 0 && context&searching == 0 {
 		return deadRow * d.stride
 	}
-	ask := context&searching != 0 && d.asks[d.prog.Start]
+	// The edges to the left of a place may ask when those to its right do not.
+	ask := d.edges != nil && slices.Contains(d.asks, true) || context&searching != 0 && d.asks[d.prog.Start]
 	for _, pc := range threads {
 		ask = ask || d.asks[pc]
 	}
@@ -371,17 +400,20 @@ func contextBefore[T string | []byte](s T, i int) uint32 {
 	return contextOf(rune(s[i-1])) // no byte of a longer rune is a word character
 }
 
-// search reports whether a match in s starts at pos or later, and returns how
-// far it has read.
-func search[T string | []byte](d *dfa, s T, pos int) (result dfaResult, end int) {
+// searchEnd returns where the match ends that Go prefers of those in s that
+// start at pos or later. It cannot say where that match starts, but it does say
+// from where on. If any is set it stops at the first match that it meets, which
+// only says that there is one.
+func searchEnd[T string | []byte](d *dfa, s T, pos int, any bool) (result dfaResult, from, end int) {
 	st := d.startIn(contextBefore(s, pos))
 	if st == unknownRow {
-		return dfaGaveUp, pos
+		return dfaGaveUp, pos, pos
 	}
 	i, begin := pos, pos
+	from, end = pos, -1
 	dead := deadRow * d.stride
 	if st == dead {
-		return dfaNoMatch, pos
+		return dfaNoMatch, pos, pos
 	}
 
 	next, jump, ascii := d.next, d.jump, &d.classes.ascii
@@ -406,7 +438,7 @@ func search[T string | []byte](d *dfa, s T, pos int) (result dfaResult, end int)
 				to = d.step(st, class)
 				if to == unknownRow {
 					if st = d.makeRoom(st, i-begin); st == unknownRow {
-						return dfaGaveUp, i
+						return dfaGaveUp, from, i
 					}
 					begin = i
 					next = d.next
@@ -416,21 +448,28 @@ func search[T string | []byte](d *dfa, s T, pos int) (result dfaResult, end int)
 			}
 			step = to
 			if to&hit != 0 {
-				d.hasRead(i - begin)
-				return dfaMatch, i
+				end = i
+				if any {
+					d.hasRead(i - begin)
+					return dfaMatch, from, end
+				}
+				to &^= hit
 			}
 			switch to {
 			case dead:
 				d.hasRead(i - begin)
-				return dfaNoMatch, i
+				if end < 0 {
+					return dfaNoMatch, from, i
+				}
+				return dfaMatch, from, end
 			case jump:
 				j := indexWord(s, i+width, d.prefix, d.rare)
 				if j < 0 {
 					d.hasRead(i - begin)
-					return dfaNoMatch, len(s)
+					return dfaNoMatch, from, len(s)
 				}
 				begin += j - (i + width) // not read
-				st, i = to, j
+				st, i, from = to, j, j
 				continue
 			}
 		}
@@ -440,6 +479,9 @@ func search[T string | []byte](d *dfa, s T, pos int) (result dfaResult, end int)
 			// Then no lookup waits for the last one, and this loop is faster.
 			for i++; i < len(s) && s[i] < utf8.RuneSelf && next[st+uint32(ascii[s[i]])] == step; {
 				i++
+			}
+			if step&hit != 0 {
+				end = i - 1
 			}
 		}
 		st = to
@@ -451,7 +493,10 @@ func search[T string | []byte](d *dfa, s T, pos int) (result dfaResult, end int)
 		to = d.step(st, edge) // makes no state, so there is room
 	}
 	if to&hit != 0 {
-		return dfaMatch, i
+		end = i
 	}
-	return dfaNoMatch, i
+	if end < 0 {
+		return dfaNoMatch, from, i
+	}
+	return dfaMatch, from, end
 }

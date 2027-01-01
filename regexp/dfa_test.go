@@ -23,7 +23,7 @@ func roomyWorker() *dfaWorker {
 func roomyDFA(re *Regexp) *dfa {
 	w := roomyWorker()
 	w.makeSets(len(re.prog.Inst))
-	return newDFA(re, w)
+	return newDFA(re, w, nil)
 }
 
 // fewStates returns a limit with room for about eight states of d.
@@ -75,10 +75,10 @@ func TestDFA(t *testing.T) {
 					if re.find(nil, nil, s, pos, 0, nil) != nil {
 						want = dfaMatch
 					}
-					if got, _ := search(d, s, pos); got != want {
+					if got, _, _ := searchEnd(d, s, pos, true); got != want {
 						t.Fatalf("few states %t: %q in %q from %d: got %d, want %d", few, expr, s, pos, got, want)
 					}
-					if got, _ := search(d, []byte(s), pos); got != want {
+					if got, _, _ := searchEnd(d, []byte(s), pos, true); got != want {
 						t.Fatalf("few states %t: %q in bytes %q from %d: got %d, want %d", few, expr, s, pos, got, want)
 					}
 				}
@@ -103,7 +103,7 @@ func manyStatesText(n int) string {
 func TestDFAGivesUp(t *testing.T) {
 	d := roomyDFA(MustCompile(manyStates))
 	s := manyStatesText(1 << 20)
-	got, end := search(d, s, 0)
+	got, _, end := searchEnd(d, s, 0, true)
 	if got != dfaGaveUp || d.skip != dfaSkip {
 		t.Errorf("got %d after %d bytes and %d searches to skip, want to give up", got, end, d.skip)
 	}
@@ -120,9 +120,9 @@ func TestDFAClearKeepsMemory(t *testing.T) {
 	dfaBytesPerState = 0 // never give up
 	d := roomyDFA(MustCompile(manyStates))
 	s := manyStatesText(1 << 18)
-	search(d, s, 0)
+	searchEnd(d, s, 0, true)
 	size := d.size
-	if n := testing.AllocsPerRun(5, func() { search(d, s, 0) }); n != 0 {
+	if n := testing.AllocsPerRun(5, func() { searchEnd(d, s, 0, true) }); n != 0 {
 		t.Errorf("%v allocations when the table is filled again, want 0", n)
 	}
 	if d.size != size {
@@ -134,7 +134,7 @@ func TestDFAClearKeepsMemory(t *testing.T) {
 func TestDFACountsBytes(t *testing.T) {
 	for _, expr := range append(dfaExprs, manyStates, `\pL+\d`) {
 		d := roomyDFA(MustCompile(expr))
-		search(d, manyStatesText(10000), 0)
+		searchEnd(d, manyStatesText(10000), 0, true)
 		held := int(unsafe.Sizeof(*d)) + 40*len(d.prog.Inst) + d.classes.size() +
 			4*(cap(d.next)+cap(d.pcs)+4*cap(d.states)+len(d.index))
 		if d.size < held || d.worker.used < d.size {
@@ -150,7 +150,7 @@ func TestDFANoRoom(t *testing.T) {
 	for _, expr := range append(dfaExprs, `abc+\d`) {
 		d := roomyDFA(MustCompile(expr))
 		for _, s := range []string{"", "abcc", strings.Repeat("abcc ", 100)} {
-			if got, _ := search(d, s, 0); got != dfaGaveUp {
+			if got, _, _ := searchEnd(d, s, 0, true); got != dfaGaveUp {
 				t.Errorf("%q in %d bytes: got %d, want to give up", expr, len(s), got)
 			}
 		}

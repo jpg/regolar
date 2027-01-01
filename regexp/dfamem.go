@@ -119,6 +119,16 @@ func putDFAWorker(w *dfaWorker) {
 	dfaWorkers.pool.Put(w)
 }
 
+// again returns w, which the caller gave back a moment ago, or another worker if
+// somebody else has it now.
+func (w *dfaWorker) again() *dfaWorker {
+	if !w.busy.CompareAndSwap(false, true) {
+		return getDFAWorker()
+	}
+	w.idle = 0
+	return w
+}
+
 // findDFAWorker returns an idle worker from the list, or a new one.
 func findDFAWorker() *dfaWorker {
 	dfaWorkers.mu.Lock()
@@ -203,7 +213,7 @@ func (w *dfaWorker) get(re *Regexp, n int) *dfa {
 		if !w.warm(re.prog, n) || !w.makeSets(insts) || !w.hasRoom(dfaBytesPerInst*insts) {
 			return nil
 		}
-		d = newDFA(re, w)
+		d = newDFA(re, w, nil)
 		w.dfas[re.prog] = d
 	}
 	w.last = d
@@ -270,8 +280,9 @@ func (w *dfaWorker) warm(p *syntax.Prog, n int) bool {
 	return n >= dfaWarmUp
 }
 
-// matchDFA reports whether re matches in the text from pos on.
-func (re *Regexp) matchDFA(b []byte, s string, pos int) dfaResult {
+// findDFA returns the place of the match that Go prefers of those that start at
+// pos or later. If ncap is 0 it only says whether there is one.
+func (re *Regexp) findDFA(w *dfaWorker, b []byte, s string, pos, ncap int) (result dfaResult, start, end int) {
 	if re.prefix != "" && re.cond&syntax.EmptyBeginText == 0 {
 		// Where there is no prefix there is no need for a DFA.
 		if b != nil {
@@ -280,24 +291,54 @@ func (re *Regexp) matchDFA(b []byte, s string, pos int) dfaResult {
 			pos = indexWord(s, pos, re.prefix, int(re.prefixRare))
 		}
 		if pos < 0 {
-			return dfaNoMatch
+			return dfaNoMatch, 0, 0
 		}
 	}
-	w := getDFAWorker()
-	defer putDFAWorker(w)
+	if w == nil {
+		w = getDFAWorker()
+		defer putDFAWorker(w)
+	}
 	d := w.get(re, len(b)+len(s)-pos)
 	if d == nil {
-		return dfaGaveUp
+		return dfaGaveUp, 0, 0
 	}
-	if d.skip > 0 {
-		d.skip--
-		return dfaGaveUp
+	return d.find(re, b, s, pos, ncap == 0)
+}
+
+// resting reports whether to leave a search to other matchers, and counts it.
+func (d *dfa) resting() bool {
+	if d.skip == 0 {
+		return false
 	}
-	var result dfaResult
+	d.skip--
+	return true
+}
+
+// find returns the match in the text from pos on that Go prefers. If any is set
+// it only says whether there is one.
+func (d *dfa) find(re *Regexp, b []byte, s string, pos int, any bool) (result dfaResult, start, end int) {
+	// Without the start, the end is no use.
+	if !any && d.starts != nil && d.starts.resting() || d.resting() {
+		return dfaGaveUp, 0, 0
+	}
 	if b != nil {
-		result, _ = search(d, b, pos)
+		result, start, end = searchEnd(d, b, pos, any)
 	} else {
-		result, _ = search(d, s, pos)
+		result, start, end = searchEnd(d, s, pos, any)
 	}
-	return result
+	if result != dfaMatch || any || d.anchored || start == end {
+		return result, start, end
+	}
+	if d.starts == nil {
+		if !d.worker.hasRoom(dfaBytesPerInst * len(d.prog.Inst)) {
+			return dfaGaveUp, 0, 0
+		}
+		d.starts = newDFA(re, d.worker, d)
+	}
+	if b != nil {
+		result, start = searchStart(d.starts, b, start, end)
+	} else {
+		result, start = searchStart(d.starts, s, start, end)
+	}
+	return result, start, end
 }

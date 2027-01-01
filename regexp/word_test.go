@@ -5,9 +5,43 @@
 package regexp
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+// TestDFALongRuns checks searches that can jump, each twice, as what makes them
+// jump is found out in the first.
+func TestDFALongRuns(t *testing.T) {
+	gaps := []string{"x", "b", "é", "京", "\xff", "x\xe4\xba"}
+	ends := []string{"", "s", "ſ", "k", "K", "[", "\ufffd", "\xef\xbf", "\n", "\xff", "é", "ab", "=", "a", "东京", "sky", "ſKy for"}
+	for _, expr := range []string{
+		`[\x{FFFD}[]`, `(?i)s`, `(?i)k|q`, `(?im)sky.*for`, `.*=.*`, `.*.*=.*`, `.*`, `(?s).*`, `[^\n]*`, `[^s]+`, `(?i)[^s]+`,
+		`[^é]+`, `(?i)[\x{FFFD}a]+东京`, `a|b.*`, `(?i)东京|sky|ab`, `.*\b`, `.*?[=a]`, `[^=]*?$`, `(?m).*$`, `(?:x|b)*ab`,
+	} {
+		re := MustCompile(expr)
+		d := roomyDFA(re)
+		for _, gap := range gaps {
+			for _, n := range []int{0, 60, 70, 200} {
+				for _, before := range ends {
+					for _, after := range ends {
+						s := before + strings.Repeat(gap, n) + after
+						want := re.findNoDFA(nil, nil, s, 0, 2, nil)
+						for range 2 {
+							var got []int
+							if result, start, end := d.find(re, nil, s, 0, false); result == dfaMatch {
+								got = []int{start, end}
+							}
+							if !slices.Equal(got, want) {
+								t.Fatalf("%q in %q, %d times %q, %q: got %v, want %v", expr, before, n, gap, after, got, want)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
 
 // TestIndexWord compares the search for a word with strings.Index.
 func TestIndexWord(t *testing.T) {

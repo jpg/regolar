@@ -42,6 +42,9 @@ func checkDFAWorkers(t *testing.T) (dfas int) {
 				t.Errorf("DFA counts %d bytes, needs %d", d.size, d.base+d.used)
 			}
 			used += d.size
+			if d.starts != nil {
+				used += d.starts.size
+			}
 			dfas++
 		}
 		if used != w.used {
@@ -143,7 +146,7 @@ func TestDFAManyInTurn(t *testing.T) {
 	w := newDFAWorker()
 	match := func(re *Regexp, s string) {
 		if d := w.get(re, len(s)); d != nil {
-			search(d, s, 0)
+			d.find(re, nil, s, 0, true)
 		}
 	}
 	var res []*Regexp

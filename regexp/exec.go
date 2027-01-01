@@ -550,13 +550,37 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 		return append(dstCap, pos, pos+len(re.prefix))
 	}
 	if r == nil && re.useDFA(len(b)+len(s)-pos, ncap) {
-		switch re.matchDFA(b, s, pos) {
-		case dfaNoMatch:
+		result, start, end := re.findDFA(nil, b, s, pos, ncap)
+		switch {
+		case result == dfaNoMatch:
 			return nil
-		case dfaMatch:
+		case result == dfaMatch && ncap == 0:
 			return dstCap
+		case result == dfaMatch && ncap == 2:
+			return append(dstCap, start, end)
 		}
 	}
+	if r == nil && len(b)+len(s) < re.maxBitStateLen {
+		// As findNoDFA does, with one call less, which short texts notice.
+		return re.backtrack(b, s, pos, ncap, dstCap)
+	}
+	return re.findNoDFA(r, b, s, pos, ncap, dstCap)
+}
+
+// findNext is find for a search for a place with the DFAs of w.
+func (re *Regexp) findNext(w *dfaWorker, b []byte, s string, pos int, dstCap []int) []int {
+	switch result, start, end := re.findDFA(w, b, s, pos, 2); result {
+	case dfaNoMatch:
+		return nil
+	case dfaMatch:
+		return append(dstCap, start, end)
+	}
+	return re.findNoDFA(nil, b, s, pos, 2, dstCap)
+}
+
+// findNoDFA is the rest of find, for when the DFA is not used or cannot say
+// all that is wanted.
+func (re *Regexp) findNoDFA(r io.RuneReader, b []byte, s string, pos int, ncap int, dstCap []int) []int {
 	if r == nil && len(b)+len(s) < re.maxBitStateLen {
 		return re.backtrack(b, s, pos, ncap, dstCap)
 	}
@@ -583,16 +607,16 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 }
 
 // useDFA reports whether to ask the DFA about n bytes of text. As in find, ncap
-// is the number of captures wanted. The DFA only says whether there is a match.
+// is the number of captures wanted.
 func (re *Regexp) useDFA(n, ncap int) bool {
 	least := dfaMinText
-	if re.prefix != "" {
+	if ncap == 0 && re.prefix != "" {
 		least = dfaMinPrefix
 	}
 	if n < least && n*len(re.prog.Inst) < least*dfaSmallProg {
 		return false
 	}
-	return ncap == 0 && !re.longest && !re.prefixComplete && re.cond != ^syntax.EmptyOp(0) // impossible
+	return ncap <= 2 && !re.longest && !re.prefixComplete && re.cond != ^syntax.EmptyOp(0) // impossible
 }
 
 // arrayNoInts is returned by find match if nil dstCap is passed
