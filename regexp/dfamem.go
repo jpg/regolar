@@ -17,6 +17,7 @@ import (
 var (
 	dfaTotalLimit = 16 << 20  // bytes, for all DFAs, in equal shares for the workers
 	dfaEachLimit  = 512 << 10 // bytes, for the states of one DFA
+	dfaMaxGrowth  = 8         // times that, in a long text
 
 	// A DFA that reads fewer bytes than this for each state it makes is no
 	// faster than the other matchers. When its table fills, this many

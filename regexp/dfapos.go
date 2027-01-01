@@ -156,7 +156,7 @@ func searchStart[T string | []byte](d *dfa, s T, pos, end int) (dfaResult, int) 
 		if to == unknownRow {
 			to = d.step(st, class)
 			if to == unknownRow {
-				if st = d.makeRoom(st, begin-i); st == unknownRow {
+				if st = d.makeRoom(st, begin-i, i-pos); st == unknownRow {
 					return dfaGaveUp, i
 				}
 				begin = i

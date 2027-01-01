@@ -110,8 +110,23 @@ func TestDFAGivesUp(t *testing.T) {
 	if end > dfaBytesPerState*dfaEachLimit/(2*4*int(d.stride)) {
 		t.Errorf("gave up only after %d bytes", end)
 	}
-	if d.size > d.base+dfaEachLimit {
-		t.Errorf("holds %d bytes for states, more than %d", d.size-d.base, dfaEachLimit)
+	if d.size > d.base+dfaMaxGrowth*dfaEachLimit {
+		t.Errorf("holds %d bytes for states, more than %d", d.size-d.base, dfaMaxGrowth*dfaEachLimit)
+	}
+}
+
+// TestDFAGrows checks that the table gets larger if much of the text is left, and
+// only then.
+func TestDFAGrows(t *testing.T) {
+	for _, tt := range []struct{ text, limit int }{
+		{dfaEachLimit, dfaEachLimit},
+		{3 << 20, dfaMaxGrowth * dfaEachLimit},
+	} {
+		d := roomyDFA(MustCompile(manyStates))
+		searchEnd(d, manyStatesText(tt.text), 0, true)
+		if d.limit != tt.limit {
+			t.Errorf("room for %d bytes of states in %d bytes of text, want %d", d.limit, tt.text, tt.limit)
+		}
 	}
 }
 

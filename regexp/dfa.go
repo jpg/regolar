@@ -40,12 +40,13 @@ type dfa struct {
 	// place after that. It is at most half full.
 	index []uint32
 
-	base int // bytes held besides the states
-	used int // bytes that the states need
-	size int // bytes counted by worker
-	read int // bytes read since the table was last empty
-	skip int // searches to leave to other matchers
-	rest int // the last value given to skip, if the table was no use since
+	base  int // bytes held besides the states
+	used  int // bytes that the states need
+	size  int // bytes counted by worker
+	limit int // bytes for states
+	read  int // bytes read since the table was last empty
+	skip  int // searches to leave to other matchers
+	rest  int // the last value given to skip, if the table was no use since
 
 	skipGroups int // searches for groups to leave to other matchers
 	groupsWait int // the last value given to skipGroups
@@ -178,7 +179,7 @@ func newDFA(re *Regexp, w *dfaWorker, forward *dfa) *dfa {
 	}
 	d.jump *= d.stride
 	d.base += firstRow * 2 * 4 * int(d.stride+8)
-	d.size = d.base
+	d.size, d.limit = d.base, dfaEachLimit
 	w.used += d.size
 	d.clear()
 	return d
@@ -359,7 +360,7 @@ func (d *dfa) row(context uint32, threads []uint32) uint32 {
 	// The slices and the index may hold twice what is used.
 	used := d.used + 2*4*(int(d.stride)+len(threads)+8)
 	if more := d.base + used - d.size; more > 0 {
-		if used > dfaEachLimit || !d.worker.reserve(more) {
+		if used > d.limit || !d.worker.reserve(more) {
 			return 0
 		}
 		d.size += more
@@ -376,9 +377,17 @@ func (d *dfa) row(context uint32, threads []uint32) uint32 {
 
 // makeRoom clears the table when it is full, and returns the new name of state
 // st. It returns 0 if the search should go to another matcher instead: the DFA
-// makes states so fast that it is no use, or there is no room at all.
-func (d *dfa) makeRoom(st uint32, read int) uint32 {
+// makes states so fast that it is no use, or there is no room at all. If much of
+// the text is left, it makes the table larger instead.
+func (d *dfa) makeRoom(st uint32, read, left int) uint32 {
 	d.worker.earn(read)
+	if left >= d.limit && d.limit < dfaMaxGrowth*dfaEachLimit && d.worker.used+d.limit <= d.worker.share {
+		// Other matchers take longer for what is left than making as many
+		// states again does.
+		d.limit *= 2
+		d.read += read
+		return st
+	}
 	if d.read+read < len(d.states)*dfaBytesPerState {
 		// Each time in a row the rest is longer, as making large states can
 		// take as long as hundreds of searches.
@@ -439,7 +448,7 @@ func searchEnd[T string | []byte](d *dfa, s T, pos int, any bool) (result dfaRes
 			if to == unknownRow {
 				to = d.step(st, class)
 				if to == unknownRow {
-					if st = d.makeRoom(st, i-begin); st == unknownRow {
+					if st = d.makeRoom(st, i-begin, len(s)-i); st == unknownRow {
 						return dfaGaveUp, from, i
 					}
 					begin = i
