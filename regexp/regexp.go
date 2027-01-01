@@ -91,6 +91,8 @@ type Regexp struct {
 	matchcap       int            // size of recorded match lengths
 	prefixComplete bool           // prefix is the entire regexp
 	cond           syntax.EmptyOp // empty-width conditions required at start of match
+	prefixRare     uint8          // place of the byte in prefix that is likely to be rarest
+	oneWord        bool           // finding prefix is finding a match
 	minInputLen    int            // minimum length of the input in bytes
 
 	// This field can be modified by the Longest method,
@@ -202,6 +204,9 @@ func compile(expr string, mode syntax.Flags, longest bool) (*Regexp, error) {
 		// IndexString to package bytes.
 		regexp.prefixBytes = []byte(regexp.prefix)
 		regexp.prefixRune, _ = utf8.DecodeRuneInString(regexp.prefix)
+		regexp.prefixRare = uint8(rareByte(regexp.prefix))
+		// In the prefix U+FFFD stands for a surrogate, which no text contains.
+		regexp.oneWord = regexp.onepass == nil && regexp.prefixComplete && !strings.ContainsRune(regexp.prefix, utf8.RuneError)
 	}
 
 	n := len(prog.Inst)
@@ -397,7 +402,13 @@ func (i *inputString) hasPrefix(re *Regexp) bool {
 }
 
 func (i *inputString) index(re *Regexp, pos int) int {
-	return strings.Index(i.str[pos:], re.prefix)
+	if len(re.prefix) == 1 || len(i.str)-pos < 64 {
+		return strings.Index(i.str[pos:], re.prefix)
+	}
+	if pos = indexWord(i.str, pos, re.prefix, int(re.prefixRare)) - pos; pos < 0 {
+		return -1
+	}
+	return pos
 }
 
 func (i *inputString) context(pos int) lazyFlag {
@@ -434,7 +445,13 @@ func (i *inputBytes) hasPrefix(re *Regexp) bool {
 }
 
 func (i *inputBytes) index(re *Regexp, pos int) int {
-	return bytes.Index(i.str[pos:], re.prefixBytes)
+	if len(re.prefix) == 1 || len(i.str)-pos < 64 {
+		return bytes.Index(i.str[pos:], re.prefixBytes)
+	}
+	if pos = indexWord(i.str, pos, re.prefix, int(re.prefixRare)) - pos; pos < 0 {
+		return -1
+	}
+	return pos
 }
 
 func (i *inputBytes) context(pos int) lazyFlag {

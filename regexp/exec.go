@@ -531,6 +531,21 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 	if re.onepass != nil {
 		return re.doOnePass(r, b, s, pos, ncap, dstCap)
 	}
+	if re.oneWord && r == nil && ncap <= 2 {
+		// The pattern is one word.
+		if b != nil {
+			pos = indexWord(b, pos, re.prefix, int(re.prefixRare))
+		} else {
+			pos = indexWord(s, pos, re.prefix, int(re.prefixRare))
+		}
+		if pos < 0 {
+			return nil
+		}
+		if ncap == 0 {
+			return dstCap
+		}
+		return append(dstCap, pos, pos+len(re.prefix))
+	}
 	if r == nil && len(b)+len(s) < re.maxBitStateLen {
 		return re.backtrack(b, s, pos, ncap, dstCap)
 	}
