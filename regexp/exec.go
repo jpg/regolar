@@ -41,6 +41,7 @@ type machine struct {
 	q0, q1   queue        // two queues for runq, nextq
 	pool     []*thread    // pool of available threads
 	matched  bool         // whether a match was found
+	work     int          // threads that match ran, each at every place
 	matchcap []int        // capture information for the match
 
 	inputs inputs
@@ -178,6 +179,7 @@ func (m *machine) match(i input, pos int) bool {
 		return false
 	}
 	m.matched = false
+	m.work = 0
 	for i := range m.matchcap {
 		m.matchcap[i] = -1
 	}
@@ -221,6 +223,7 @@ func (m *machine) match(i input, pos int) bool {
 			}
 			m.add(runq, uint32(m.p.Start), pos, m.matchcap, &flag, nil)
 		}
+		m.work += len(runq.dense)
 		flag = newLazyFlag(r, r1)
 		m.step(runq, nextq, pos, pos+width, r, &flag)
 		if width == 0 {
@@ -546,6 +549,14 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 		}
 		return append(dstCap, pos, pos+len(re.prefix))
 	}
+	if r == nil && re.useDFA(len(b)+len(s)-pos, ncap) {
+		switch re.matchDFA(b, s, pos) {
+		case dfaNoMatch:
+			return nil
+		case dfaMatch:
+			return dstCap
+		}
+	}
 	if r == nil && len(b)+len(s) < re.maxBitStateLen {
 		return re.backtrack(b, s, pos, ncap, dstCap)
 	}
@@ -554,7 +565,14 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 	i, _ := m.inputs.init(r, b, s)
 
 	m.init(ncap)
-	if !m.match(i, pos) {
+	matched := m.match(i, pos)
+	if m.work >= dfaMinWork && r == nil {
+		// That took as long as reading many more bytes.
+		w := getDFAWorker()
+		w.warm(re.prog, m.work/dfaWorkPerByte)
+		putDFAWorker(w)
+	}
+	if !matched {
 		re.put(m)
 		return nil
 	}
@@ -562,6 +580,19 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 	dstCap = append(dstCap, m.matchcap...)
 	re.put(m)
 	return dstCap
+}
+
+// useDFA reports whether to ask the DFA about n bytes of text. As in find, ncap
+// is the number of captures wanted. The DFA only says whether there is a match.
+func (re *Regexp) useDFA(n, ncap int) bool {
+	least := dfaMinText
+	if re.prefix != "" {
+		least = dfaMinPrefix
+	}
+	if n < least && n*len(re.prog.Inst) < least*dfaSmallProg {
+		return false
+	}
+	return ncap == 0 && !re.longest && !re.prefixComplete && re.cond != ^syntax.EmptyOp(0) // impossible
 }
 
 // arrayNoInts is returned by find match if nil dstCap is passed
