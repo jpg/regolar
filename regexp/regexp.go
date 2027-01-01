@@ -94,6 +94,7 @@ type Regexp struct {
 	cond           syntax.EmptyOp // empty-width conditions required at start of match
 	prefixRare     uint8          // place of the byte in prefix that is likely to be rarest
 	oneWord        bool           // finding prefix is finding a match
+	atEnd          bool           // matches end with the text, and can start anywhere
 	minInputLen    int            // minimum length of the input in bytes
 
 	// This field can be modified by the Longest method,
@@ -200,6 +201,7 @@ func compile(expr string, mode syntax.Flags, longest bool) (*Regexp, error) {
 	} else {
 		regexp.prefix, regexp.prefixComplete, regexp.prefixEnd = onePassPrefix(prog)
 	}
+	regexp.atEnd = regexp.cond&syntax.EmptyBeginText == 0 && endsAtEnd(prog)
 	if regexp.prefix != "" {
 		// TODO(rsc): Remove this allocation by adding
 		// IndexString to package bytes.

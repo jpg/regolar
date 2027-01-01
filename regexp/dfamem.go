@@ -297,7 +297,7 @@ func (w *dfaWorker) warm(p *syntax.Prog, n int) bool {
 // pos or later. If ncap is 0 it only says whether there is one, and if it is more
 // than 2 another matcher will read the match again.
 func (re *Regexp) findDFA(w *dfaWorker, b []byte, s string, pos, ncap int) (result dfaResult, start, end int) {
-	if re.prefix != "" && re.cond&syntax.EmptyBeginText == 0 {
+	if re.prefix != "" && re.cond&syntax.EmptyBeginText == 0 && !re.atEnd {
 		// Where there is no prefix there is no need for a DFA.
 		if b != nil {
 			pos = indexWord(b, pos, re.prefix, int(re.prefixRare))
@@ -348,16 +348,20 @@ func (d *dfa) resting() bool {
 // it only says whether there is one.
 func (d *dfa) find(re *Regexp, b []byte, s string, pos int, any bool) (result dfaResult, start, end int) {
 	// Without the start, the end is no use.
-	if !any && d.starts != nil && d.starts.resting() || d.resting() {
+	if (!any || re.atEnd) && d.starts != nil && d.starts.resting() || d.resting() {
 		return dfaGaveUp, 0, 0
 	}
-	if b != nil {
-		result, start, end = searchEnd(d, b, pos, any)
+	if re.atEnd {
+		result, start, end = dfaMatch, pos, len(b)+len(s) // if there is a start
 	} else {
-		result, start, end = searchEnd(d, s, pos, any)
-	}
-	if result != dfaMatch || any || d.anchored || start == end {
-		return result, start, end
+		if b != nil {
+			result, start, end = searchEnd(d, b, pos, any)
+		} else {
+			result, start, end = searchEnd(d, s, pos, any)
+		}
+		if result != dfaMatch || any || d.anchored || start == end {
+			return result, start, end
+		}
 	}
 	if d.starts == nil {
 		if !d.worker.hasRoom(dfaBytesPerInst * len(d.prog.Inst)) {

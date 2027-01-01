@@ -189,3 +189,33 @@ func searchStart[T string | []byte](d *dfa, s T, pos, end int) (dfaResult, int) 
 	}
 	return dfaMatch, start
 }
+
+// endsAtEnd reports whether every match of p ends at the end of the text.
+func endsAtEnd(p *syntax.Prog) bool {
+	isEnd := func(inst *syntax.Inst) bool {
+		return inst.Op == syntax.InstEmptyWidth && syntax.EmptyOp(inst.Arg)&syntax.EmptyEndText != 0
+	}
+	if !slices.ContainsFunc(p.Inst, func(inst syntax.Inst) bool { return isEnd(&inst) }) {
+		return false
+	}
+	// See whether there is a way to a match around those.
+	seen := make([]bool, len(p.Inst))
+	todo := []uint32{uint32(p.Start)}
+	for len(todo) > 0 {
+		pc := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		inst := &p.Inst[pc]
+		if seen[pc] || inst.Op == syntax.InstFail || isEnd(inst) {
+			continue
+		}
+		seen[pc] = true
+		if inst.Op == syntax.InstMatch {
+			return false
+		}
+		todo = append(todo, inst.Out)
+		if inst.Op == syntax.InstAlt || inst.Op == syntax.InstAltMatch {
+			todo = append(todo, inst.Arg)
+		}
+	}
+	return true
+}
