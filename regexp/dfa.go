@@ -17,10 +17,12 @@ import (
 type dfa struct {
 	_        [128]byte
 	prog     *syntax.Prog
-	anchored bool   // a match can only start at the start of the text
-	asks     []bool // whether each instruction leads to an assertion without reading a rune
-	prefix   string // every match starts with it, if d is not anchored
-	rare     int    // the place of its rarest byte
+	anchored bool        // a match can only start at the start of the text
+	asks     []bool      // whether each instruction leads to an assertion without reading a rune
+	prefix   string      // every match starts with it, if d is not anchored
+	rare     int         // the place of its rarest byte
+	need     *neededWord // a word in every match, if there is no prefix, or nil
+	gain     int         // bytes that need has saved lately
 	worker   *dfaWorker
 	classes  *runeClasses // shared with starts
 	edges    *reversed    // the program's edges backwards, or nil
@@ -175,6 +177,11 @@ func newDFA(re *Regexp, w *dfaWorker, forward *dfa) *dfa {
 		if re.prefix != "" && !d.anchored {
 			d.prefix, d.rare = re.prefix, int(re.prefixRare)
 			d.jump = firstRow
+		} else if !d.anchored && !d.asks[re.prog.Start] {
+			if d.need = findNeeded(re.prog, &w.set); d.need != nil {
+				d.base += 256
+				d.jump = firstRow
+			}
 		}
 	}
 	d.jump *= d.stride
@@ -427,6 +434,7 @@ func searchEnd[T string | []byte](d *dfa, s T, pos int, any bool) (result dfaRes
 		return dfaNoMatch, pos, pos
 	}
 
+	word := -1 // the needed word, if the search has jumped to where a match with it may start
 	next, jump, ascii := d.next, d.jump, &d.classes.ascii
 	for i < len(s) {
 		class, width := uint32(0), 1
@@ -474,7 +482,21 @@ func searchEnd[T string | []byte](d *dfa, s T, pos int, any bool) (result dfaRes
 				}
 				return dfaMatch, from, end
 			case jump:
-				j := indexWord(s, i+width, d.prefix, d.rare)
+				j := i + width
+				if d.need != nil {
+					if j <= word {
+						break // so that no text is read more than three times
+					}
+					if j, word = indexNeeded(s, j, d.need); j >= 0 {
+						d.gain = min(d.gain+j-(i+width)-(word-j)-48, 1<<12)
+						if d.gain < -1<<12 {
+							d.need = nil
+							d.jump, jump = dead, dead
+						}
+					}
+				} else {
+					j = indexWord(s, i+width, d.prefix, d.rare)
+				}
 				if j < 0 {
 					d.hasRead(i - begin)
 					return dfaNoMatch, from, len(s)
