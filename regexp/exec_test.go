@@ -8,7 +8,7 @@ import (
 	"bufio"
 	"compress/bzip2"
 	"fmt"
-	"github.com/jpg/go-regexp-engine/internal/testenv"
+	"github.com/jpg/regolar/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"

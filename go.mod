@@ -1,3 +1,3 @@
-module github.com/jpg/go-regexp-engine
+module github.com/jpg/regolar
 
 go 1.27.0

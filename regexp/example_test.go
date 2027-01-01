@@ -6,7 +6,7 @@ package regexp_test
 
 import (
 	"fmt"
-	regexp "github.com/jpg/go-regexp-engine"
+	regexp "github.com/jpg/regolar/regexp"
 	"strings"
 )
 
