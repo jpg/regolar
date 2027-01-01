@@ -173,7 +173,9 @@ func (f lazyFlag) match(op syntax.EmptyOp) bool {
 // match runs the machine over the input starting at pos.
 // It reports whether a match was found.
 // If so, m.matchcap holds the submatch information.
-func (m *machine) match(i input, pos int) bool {
+//
+// If end is not negative, the match is known to be from pos to end.
+func (m *machine) match(i input, pos, end int) bool {
 	startCond := m.re.cond
 	if startCond == ^syntax.EmptyOp(0) { // impossible
 		return false
@@ -183,6 +185,7 @@ func (m *machine) match(i input, pos int) bool {
 	for i := range m.matchcap {
 		m.matchcap[i] = -1
 	}
+	start := pos
 	runq, nextq := &m.q0, &m.q1
 	r, r1 := endOfText, endOfText
 	width, width1 := 0, 0
@@ -217,7 +220,7 @@ func (m *machine) match(i input, pos int) bool {
 				r1, width1 = i.step(pos + width)
 			}
 		}
-		if !m.matched {
+		if !m.matched && (end < 0 || pos == start) {
 			if len(m.matchcap) > 0 {
 				m.matchcap[0] = pos
 			}
@@ -226,7 +229,7 @@ func (m *machine) match(i input, pos int) bool {
 		m.work += len(runq.dense)
 		flag = newLazyFlag(r, r1)
 		m.step(runq, nextq, pos, pos+width, r, &flag)
-		if width == 0 {
+		if width == 0 || pos == end {
 			break
 		}
 		if len(m.matchcap) == 0 && m.matched {
@@ -558,38 +561,67 @@ func (re *Regexp) find(r io.RuneReader, b []byte, s string, pos int, ncap int, d
 			return dstCap
 		case result == dfaMatch && ncap == 2:
 			return append(dstCap, start, end)
+		case result == dfaMatch:
+			return re.findGroups(b, s, start, end, ncap, dstCap)
 		}
 	}
 	if r == nil && len(b)+len(s) < re.maxBitStateLen {
 		// As findNoDFA does, with one call less, which short texts notice.
-		return re.backtrack(b, s, pos, ncap, dstCap)
+		return re.backtrack(b, s, pos, -1, ncap, dstCap)
 	}
 	return re.findNoDFA(r, b, s, pos, ncap, dstCap)
 }
 
-// findNext is find for a search for a place with the DFAs of w.
-func (re *Regexp) findNext(w *dfaWorker, b []byte, s string, pos int, dstCap []int) []int {
-	switch result, start, end := re.findDFA(w, b, s, pos, 2); result {
-	case dfaNoMatch:
-		return nil
-	case dfaMatch:
-		return append(dstCap, start, end)
+// findNext is like find, for a search that goes on from the last match, which
+// began after near bytes. The next is probably as close. If groups are wanted,
+// the backtracker alone then finds it faster, unless the text or the program is
+// large. If the caller holds a worker, its DFAs are used, and ncap is at least 2.
+func (re *Regexp) findNext(w *dfaWorker, b []byte, s string, pos int, ncap int, dstCap []int, near int) []int {
+	if near < dfaNear && ncap > 2 && re.onepass == nil {
+		if len(re.prog.Inst) <= dfaNearProg && len(b)+len(s) < re.maxBitStateLen {
+			return re.findNoDFA(nil, b, s, pos, ncap, dstCap)
+		}
 	}
-	return re.findNoDFA(nil, b, s, pos, 2, dstCap)
+	if w == nil {
+		return re.find(nil, b, s, pos, ncap, dstCap)
+	}
+	switch result, start, end := re.findDFA(w, b, s, pos, ncap); {
+	case result == dfaNoMatch:
+		return nil
+	case result == dfaMatch && ncap == 2:
+		return append(dstCap, start, end)
+	case result == dfaMatch:
+		return re.findGroups(b, s, start, end, ncap, dstCap)
+	}
+	return re.findNoDFA(nil, b, s, pos, ncap, dstCap)
+}
+
+// findGroups is find for a match that is known to be from start to end.
+func (re *Regexp) findGroups(b []byte, s string, start, end, ncap int, dstCap []int) []int {
+	if end-start < re.maxBitStateLen {
+		return re.backtrack(b, s, start, end, ncap, dstCap)
+	}
+	m := re.get()
+	i, _ := m.inputs.init(nil, b, s)
+	m.init(ncap)
+	m.match(i, start, end)
+	dstCap = append(dstCap, m.matchcap...)
+	re.put(m)
+	return dstCap
 }
 
 // findNoDFA is the rest of find, for when the DFA is not used or cannot say
 // all that is wanted.
 func (re *Regexp) findNoDFA(r io.RuneReader, b []byte, s string, pos int, ncap int, dstCap []int) []int {
 	if r == nil && len(b)+len(s) < re.maxBitStateLen {
-		return re.backtrack(b, s, pos, ncap, dstCap)
+		return re.backtrack(b, s, pos, -1, ncap, dstCap)
 	}
 
 	m := re.get()
 	i, _ := m.inputs.init(r, b, s)
 
 	m.init(ncap)
-	matched := m.match(i, pos)
+	matched := m.match(i, pos, -1)
 	if m.work >= dfaMinWork && r == nil {
 		// That took as long as reading many more bytes.
 		w := getDFAWorker()
@@ -610,13 +642,13 @@ func (re *Regexp) findNoDFA(r io.RuneReader, b []byte, s string, pos int, ncap i
 // is the number of captures wanted.
 func (re *Regexp) useDFA(n, ncap int) bool {
 	least := dfaMinText
-	if ncap == 0 && re.prefix != "" {
-		least = dfaMinPrefix
+	if ncap > 2 || ncap == 0 && re.prefix != "" {
+		least = dfaMinTwice
 	}
 	if n < least && n*len(re.prog.Inst) < least*dfaSmallProg {
 		return false
 	}
-	return ncap <= 2 && !re.longest && !re.prefixComplete && re.cond != ^syntax.EmptyOp(0) // impossible
+	return !re.longest && !re.prefixComplete && re.cond != ^syntax.EmptyOp(0) // impossible
 }
 
 // arrayNoInts is returned by find match if nil dstCap is passed

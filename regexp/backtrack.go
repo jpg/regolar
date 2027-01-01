@@ -35,11 +35,15 @@ const (
 
 // bitState holds state for the backtracker.
 type bitState struct {
+	start    int // where the search starts
 	end      int
+	insts    int // in the program
 	cap      []int
 	matchcap []int
 	jobs     []job
-	visited  []uint32
+
+	// visited has a bit for each instruction at each position from start on.
+	visited []uint32
 
 	inputs inputs
 }
@@ -75,10 +79,12 @@ func shouldBacktrack(prog *syntax.Prog) bool {
 }
 
 // reset resets the state of the backtracker.
-// end is the end position in the input.
+// start and end are the positions in the input between which to search.
 // ncap is the number of captures.
-func (b *bitState) reset(prog *syntax.Prog, end int, ncap int) {
+func (b *bitState) reset(prog *syntax.Prog, start, end int, ncap int) {
+	b.start = start
 	b.end = end
+	b.insts = len(prog.Inst)
 
 	if cap(b.jobs) == 0 {
 		b.jobs = make([]job, 0, 256)
@@ -86,12 +92,12 @@ func (b *bitState) reset(prog *syntax.Prog, end int, ncap int) {
 		b.jobs = b.jobs[:0]
 	}
 
-	visitedSize := (len(prog.Inst)*(end+1) + visitedBits - 1) / visitedBits
+	visitedSize := (len(prog.Inst)*(end-start+1) + visitedBits - 1) / visitedBits
 	if cap(b.visited) < visitedSize {
 		b.visited = make([]uint32, visitedSize, maxBacktrackVector/visitedBits)
 	} else {
 		b.visited = b.visited[:visitedSize]
-		clear(b.visited) // set to 0
+		clear(b.visited)
 	}
 
 	if cap(b.cap) < ncap {
@@ -116,7 +122,7 @@ func (b *bitState) reset(prog *syntax.Prog, end int, ncap int) {
 // shouldVisit reports whether the combination of (pc, pos) has not
 // been visited yet.
 func (b *bitState) shouldVisit(pc uint32, pos int) bool {
-	n := uint(int(pc)*(b.end+1) + pos)
+	n := uint((pos-b.start)*b.insts + int(pc))
 	if b.visited[n/visitedBits]&(1<<(n&(visitedBits-1))) != 0 {
 		return false
 	}
@@ -155,6 +161,10 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int) bool {
 		// would have, but we avoid the stack
 		// manipulation.
 		goto Skip
+	Advance:
+		if pos > b.end {
+			continue
+		}
 	CheckAndLoop:
 		if !b.shouldVisit(pc, pos) {
 			continue
@@ -210,7 +220,7 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int) bool {
 			}
 			pos += width
 			pc = inst.Out
-			goto CheckAndLoop
+			goto Advance
 
 		case syntax.InstRune1:
 			r, width := i.step(pos)
@@ -219,7 +229,7 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int) bool {
 			}
 			pos += width
 			pc = inst.Out
-			goto CheckAndLoop
+			goto Advance
 
 		case syntax.InstRuneAnyNotNL:
 			r, width := i.step(pos)
@@ -228,7 +238,7 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int) bool {
 			}
 			pos += width
 			pc = inst.Out
-			goto CheckAndLoop
+			goto Advance
 
 		case syntax.InstRuneAny:
 			r, width := i.step(pos)
@@ -237,7 +247,7 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int) bool {
 			}
 			pos += width
 			pc = inst.Out
-			goto CheckAndLoop
+			goto Advance
 
 		case syntax.InstCapture:
 			if arg {
@@ -302,7 +312,8 @@ func (re *Regexp) tryBacktrack(b *bitState, i input, pc uint32, pos int) bool {
 }
 
 // backtrack runs a backtracking search of prog on the input starting at pos.
-func (re *Regexp) backtrack(ib []byte, is string, pos int, ncap int, dstCap []int) []int {
+// If limit is not negative, it looks only for a match that ends there or earlier.
+func (re *Regexp) backtrack(ib []byte, is string, pos, limit int, ncap int, dstCap []int) []int {
 	startCond := re.cond
 	if startCond == ^syntax.EmptyOp(0) { // impossible
 		return nil
@@ -314,7 +325,10 @@ func (re *Regexp) backtrack(ib []byte, is string, pos int, ncap int, dstCap []in
 
 	b := newBitState()
 	i, end := b.inputs.init(nil, ib, is)
-	b.reset(re.prog, end, ncap)
+	if limit >= 0 {
+		end = limit
+	}
+	b.reset(re.prog, pos, end, ncap)
 
 	// Anchored search must start at the beginning of the input
 	if startCond&syntax.EmptyBeginText != 0 {

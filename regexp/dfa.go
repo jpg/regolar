@@ -47,7 +47,9 @@ type dfa struct {
 	skip int // searches to leave to other matchers
 	rest int // the last value given to skip, if the table was no use since
 
-	_ [128]byte
+	skipGroups int // searches for groups to leave to other matchers
+	groupsWait int // the last value given to skipGroups
+	_          [128]byte
 }
 
 // A dfaState has the threads pcs[start:end], and the context before the next rune.

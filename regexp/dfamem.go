@@ -49,14 +49,26 @@ var (
 	dfaMaxIdle = 10
 
 	// The DFA is not used for shorter texts, where asking for one takes too
-	// large a part of the time. The second is for whether there is a match
-	// of a pattern with a prefix, which the other matchers find as fast.
-	dfaMinText   = 16
-	dfaMinPrefix = 40
+	// large a part of the time. The second is for when groups are wanted,
+	// which needs another matcher too, and for whether there is a match of a
+	// pattern with a prefix, which the other matchers find as fast.
+	dfaMinText  = 16
+	dfaMinTwice = 40
 
 	// Those lengths are for a program of this many instructions. The other
 	// matchers take longer for a larger one, so a shorter text is enough.
 	dfaSmallProg = 16
+
+	// When a match is at least half the text, the backtracker reads most of the
+	// text again to find the groups. Up to this many searches for groups then
+	// go straight to it.
+	dfaMaxSkipGroups = 64
+
+	// When the last match began after fewer bytes than this, the backtracker
+	// looks for the next match with groups, if the program has no more
+	// instructions than the second.
+	dfaNear     = 8
+	dfaNearProg = 32
 )
 
 // dfaBytesPerInst is about what a pattern's DFAs share for each instruction of
@@ -281,7 +293,8 @@ func (w *dfaWorker) warm(p *syntax.Prog, n int) bool {
 }
 
 // findDFA returns the place of the match that Go prefers of those that start at
-// pos or later. If ncap is 0 it only says whether there is one.
+// pos or later. If ncap is 0 it only says whether there is one, and if it is more
+// than 2 another matcher will read the match again.
 func (re *Regexp) findDFA(w *dfaWorker, b []byte, s string, pos, ncap int) (result dfaResult, start, end int) {
 	if re.prefix != "" && re.cond&syntax.EmptyBeginText == 0 {
 		// Where there is no prefix there is no need for a DFA.
@@ -298,11 +311,27 @@ func (re *Regexp) findDFA(w *dfaWorker, b []byte, s string, pos, ncap int) (resu
 		w = getDFAWorker()
 		defer putDFAWorker(w)
 	}
-	d := w.get(re, len(b)+len(s)-pos)
+	n := len(b) + len(s) - pos
+	d := w.get(re, n)
 	if d == nil {
 		return dfaGaveUp, 0, 0
 	}
-	return d.find(re, b, s, pos, ncap == 0)
+	if ncap <= 2 {
+		return d.find(re, b, s, pos, ncap == 0)
+	}
+	if d.skipGroups > 0 {
+		d.skipGroups--
+		return dfaGaveUp, 0, 0
+	}
+	result, start, end = d.find(re, b, s, pos, false)
+	// Long matches tend to come in runs.
+	if result == dfaMatch && 2*(end-start) >= n && len(b)+len(s) < re.maxBitStateLen {
+		d.groupsWait = min(2*d.groupsWait+1, dfaMaxSkipGroups)
+	} else {
+		d.groupsWait = 0
+	}
+	d.skipGroups = d.groupsWait
+	return result, start, end
 }
 
 // resting reports whether to leave a search to other matchers, and counts it.

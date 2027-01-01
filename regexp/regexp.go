@@ -64,6 +64,7 @@ import (
 	"bytes"
 	"io"
 	"iter"
+	"math"
 	"regexp/syntax"
 	"slices"
 	"strconv"
@@ -610,12 +611,15 @@ func (re *Regexp) replaceAll(bsrc []byte, src string, nmatch int, repl func(dst 
 		nmatch = re.prog.NumCap
 	}
 
+	near := math.MaxInt // bytes before the last match
 	var dstCap [2]int
 	for searchPos <= endPos {
-		a := re.find(nil, bsrc, src, searchPos, nmatch, dstCap[:0])
+		a := re.findNext(nil, bsrc, src, searchPos, nmatch, dstCap[:0], near)
 		if len(a) == 0 {
 			break // no more matches
 		}
+
+		near = a[0] - searchPos
 
 		// Copy the unmatched characters before this match.
 		if bsrc != nil {
@@ -781,15 +785,17 @@ func (re *Regexp) matches(s string, b []byte, max, ncap int) iter.Seq[[]int] {
 			dfaWorkers.pool.Put(w) // nobody gets it while it is busy
 		}
 		var matches []int
+		near := math.MaxInt // bytes before the last match
 		for pos, prevMatchEnd := 0, -1; pos <= end; {
 			if w == nil {
 				matches = re.find(nil, b, s, pos, ncap, matches[:0])
 			} else {
-				matches = re.findNext(w, b, s, pos, matches[:0])
+				matches = re.findNext(w, b, s, pos, ncap, matches[:0], near)
 			}
 			if len(matches) == 0 {
 				break
 			}
+			near = matches[0] - pos
 
 			accept := true
 			if matches[1] == pos {
