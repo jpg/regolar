@@ -21,7 +21,7 @@ import "github.com/jpg/regolar/regexp"
 Against Go 1.27.5, on an Apple M1 Max:
 
 - **[gitleaks](https://github.com/gitleaks/gitleaks)** scans Go's own source in 80 to 92% less time.
-- **[Coraza](https://github.com/corazawaf/coraza)**, a web firewall, handles a request in 53% less time over 15 kinds of request (geometric mean). The simplest gain 21%, the best 66%.
+- **[Coraza](https://github.com/corazawaf/coraza)**, a web firewall, handles a request in 54% less time over 15 kinds of request (geometric mean). The simplest gains 19%, the best 66%.
 - **GoAWK** gains nothing, because it asks for the longest match, and that still goes to Go's matchers.
 
 Against other engines, on 120 patterns from published .NET packages that Regolar was not tuned for. This is how many times as long each takes:
@@ -31,7 +31,7 @@ Against other engines, on 120 patterns from published .NET packages that Regolar
 | Go | 11 | 32 | 9 | 10 |
 | **Regolar** | **1.2** | **2.1** | **1.0** | **0.7** |
 
-Not every pattern gains. On those 120 the middle one takes 63% less time than in Go, some gain little or nothing, and some gain so much that the geometric mean is 14 times as fast. Regatta's [`docs/explore.md`](https://github.com/jpg/regatta/blob/main/docs/explore.md) has the measurements.
+Not every pattern gains. On those 120 the middle one takes 62% less time than in Go, some gain little or nothing, and some gain so much that the geometric mean is 14 times as fast. Regatta's [`docs/explore.md`](https://github.com/jpg/regatta/blob/main/docs/explore.md) has the measurements.
 
 ## What works
 
@@ -45,13 +45,15 @@ Not every pattern gains. On those 120 the middle one takes 63% less time than in
 
 - **Times come from one machine**, an Apple M1 Max. Intel, AMD and Linux have not been timed.
 - **No gain** for `Longest`, POSIX patterns and readers, and next to none for very short texts and for patterns that start with `^` and can go only one way at each character.
-- **Slower:** compiling a pattern to use it only once takes 4 to 6% longer. A few searches in very short texts take 2 to 3 ns longer. Of 238 benchmarks, 5 are more than 5% slower than Go.
+- **Slower:** compiling a pattern to use it only once takes 2 to 4% longer. A few searches in very short texts take 2 to 3 ns longer. Of 238 benchmarks, 2 are more than 5% slower than Go: one of those short texts, and finding every empty match in 1,000 bytes.
 - **More memory:** tables are kept between searches. A test with 221 patterns in 100 goroutines went from about 10 to 41 MB at its highest. That is more than the 16 MB, because tables that are dropped stay until the next garbage collection.
 - **Long lists of words**, and scripts such as Chinese, could be faster still.
 
 ## Is it correct?
 
-[Regatta](https://github.com/jpg/regatta) compares every answer with Go's, on patterns and texts that it makes up. On the version here it found no differences: not in a billion cases on Intel, and not in over 13 billion on ARM, most of them from RE2's list of small patterns and texts. Part of them force the DFA on where it would not normally run, or give it very little memory. It did find wrong answers in earlier versions, so please don't take that as proof.
+[Regatta](https://github.com/jpg/regatta) compares every answer with Go's, on patterns and texts that it makes up. On the version here it found no mistake in Regolar: not in a billion cases on Intel, and not in almost half a billion on ARM. The version before the last two changes to the code went through over 13 billion on ARM, most of them from RE2's list of small patterns and texts. Part of all these cases force the DFA on where it would not normally run, or give it very little memory. Regatta did find wrong answers in earlier versions, so please don't take that as proof.
+
+With the DFA forced on, a rare kind of pattern shows [a bug in Go](https://github.com/jpg/regatta/blob/main/docs/go-surrogate-prefix.md), where Go's own matchers disagree with each other. Used normally, Regolar gives Go's answer there.
 
 If you find a pattern and a text for which Regolar and Go 1.27.5 differ, that is a bug. Please open an issue with both.
 
@@ -67,6 +69,7 @@ The goal is to get this into Go itself, one change at a time. So each change is 
 2. **The lazy DFA:** [cdf7868](https://github.com/jpg/regolar/commit/cdf7868) says whether there is a match, [45ba281](https://github.com/jpg/regolar/commit/45ba281) finds where, and [1a61b5e](https://github.com/jpg/regolar/commit/1a61b5e) finds its groups
 3. **Long texts:** [812b048](https://github.com/jpg/regolar/commit/812b048) and [29c75c2](https://github.com/jpg/regolar/commit/29c75c2)
 4. **Skipping to a word that every match contains:** [fa4149f](https://github.com/jpg/regolar/commit/fa4149f)
+5. **When to use the DFA:** [ade9f0d](https://github.com/jpg/regolar/commit/ade9f0d) counts how much a pattern is used, and [38592ad](https://github.com/jpg/regolar/commit/38592ad) says when to give up
 
 ## Credits
 

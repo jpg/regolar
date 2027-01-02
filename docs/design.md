@@ -62,7 +62,13 @@ A worker that no search has used for 10 garbage collections is dropped with all 
 
 Making a DFA takes 5 to 80 µs, which is more than most programs spend on a pattern that they use once. So a pattern gets one only after other matchers have read 2 KB for it, or at once if the text is that long. What the NFA does counts too: an expensive pattern gets its DFA after fewer bytes.
 
-The count cannot be in the `Regexp` either. Each worker has a small map of counts, by a hash of the pattern's address, which does not keep the pattern alive. After a garbage collection a new pattern can get the address of an old one, so all counts are halved then. A wrong count can only make a DFA too early. It cannot change an answer.
+The count cannot be in the `Regexp` either. Each worker has a small map of counts, by a hash of the pattern's address, which does not keep the pattern alive. After a garbage collection a new pattern can get the address of an old one, and the two must not add up to enough for a DFA.
+
+- **A weak pointer tells them apart.** Making one takes too long for a pattern that is used once, so that waits until half of the 2 KB are read.
+- **The map keeps only a hash of it.** With the weak pointers themselves, the garbage collector had to follow them, and patterns used once took up to 10% longer.
+- **It is not certain.** A new weak pointer can be equal to one that was freed. In our worst test 76 of 20,000 patterns got a DFA too early. That cannot change an answer.
+
+At first all counts were halved after each garbage collection. Coraza makes much garbage, so some of its patterns got their DFA late or never, and a simple POST gained 27% instead of 35%.
 
 ## The DFA
 
@@ -137,7 +143,9 @@ A pattern that is one word needs no matcher. That is not true of a word with a s
 
 ## When a table is full
 
-It is cleared, and the search goes on from the same state. That is worth it only if the DFA has read at least 20 bytes for each state. If not, Go's matchers do the search from where it began, and the next 64 searches too, then 128, and so on up to 4,096, until a table has been of use again. This keeps the time in step with the length of the text.
+It is cleared, and the search goes on from the same state. That is worth it only if the DFA has read at least 8 bytes for each state. If not, Go's matchers do the search from where it began, and the next 64 searches too, then 128, and so on up to 4,096, until a table has been of use again. This keeps the time in step with the length of the text.
+
+The limit was 20 bytes at first. One large pattern in gitleaks reads about 12 bytes for each state, so its DFA gave up, and the NFA then took over a third of a whole scan for it. With 8 bytes that scan takes 12 to 27% less time, and no other benchmark got slower. 4 bytes did as well.
 
 ## When Go's matchers take over
 
@@ -160,6 +168,6 @@ It is cleared, and the search goes on from the same state. That is worth it only
 
 ## Open questions
 
-- `regexp` would import `hash/maphash`, which it does not today. Go has a test that lists the allowed imports, so the change would have to update it.
+- `regexp` would import `hash/maphash` and `weak`, which it does not today. Go has a test that lists the allowed imports, so the change would have to update it.
 - `Match` could use the DFA for `Longest` and POSIX patterns too, because whether there is a match does not depend on which is chosen. That would help GoAWK. For now both are left to Go's matchers.
 - A search that the scheduler stops halfway keeps its worker. With many goroutines there can be more workers than processors.
