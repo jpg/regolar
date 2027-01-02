@@ -6,6 +6,8 @@ Regolar is a copy of the `regexp` package from Go 1.27.5 with a lazy DFA added, 
 
 > **Regolar is new. Please treat it as a prototype for now.** It passes Go's tests and has been compared with Go on billions of cases, but nobody uses it in production yet, and the new code has not had a full code review yet. It may change without notice, and there are no releases.
 
+For why it exists and who tried before, read [Go's Regex situation: a way forward](docs/why.md).
+
 ## Try it
 
 It needs Go 1.27 or later. Change the import, and nothing else:
