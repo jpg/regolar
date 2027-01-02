@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 // These are variables so that tests can change them.
@@ -87,8 +88,8 @@ type dfaWorker struct {
 	busy atomic.Bool // borrowed. The other fields belong to who sets it.
 
 	dfas map[*syntax.Prog]*dfa
-	last *dfa           // the one used last
-	cold map[uint64]int // bytes read for patterns without a DFA, by their hash
+	last *dfa                 // the one used last
+	cold map[uint64]coldCount // for patterns without a DFA, by their hash
 
 	// Used by all its DFAs to make a state, so as large as the largest program.
 	set, after threadSet
@@ -104,6 +105,12 @@ type dfaWorker struct {
 	// DFAs at every search.
 	credit int
 	_      [128]byte
+}
+
+// A coldCount counts the bytes that other matchers read for a pattern.
+type coldCount struct {
+	bytes int32
+	prog  uint32 // tells which pattern, once bytes is half of dfaWarmUp
 }
 
 // dfaWorkers finds an idle worker. The pool is fast, as each processor has a
@@ -164,7 +171,7 @@ func findDFAWorker() *dfaWorker {
 func newDFAWorker() *dfaWorker {
 	return &dfaWorker{
 		dfas: make(map[*syntax.Prog]*dfa),
-		cold: make(map[uint64]int),
+		cold: make(map[uint64]coldCount),
 	}
 }
 
@@ -186,14 +193,6 @@ func ageDFAWorkers() {
 		w.idle++
 		if w.idle > dfaMaxIdle {
 			return true // still busy, so that nobody takes it from the pool
-		}
-		for h, n := range w.cold {
-			// A pattern can get the address of one that the collection freed.
-			// This way the two do not add up to enough for a DFA.
-			w.cold[h] = n / 2
-			if n < 2 {
-				delete(w.cold, h)
-			}
 		}
 		w.busy.Store(false)
 		return false
@@ -282,15 +281,31 @@ var coldSeed = maphash.MakeSeed()
 // There is no place for the count in a Regexp, which must not change when it is
 // used.
 func (w *dfaWorker) warm(p *syntax.Prog, n int) bool {
-	// A hash of the address does not keep the pattern alive. If a new pattern
-	// gets the address of an old one, its DFA only comes too early.
+	// A hash of the address does not keep the pattern alive. But a new pattern
+	// can get the address of an old one, and the two must not add up to enough
+	// for a DFA. A weak pointer tells them apart. Making one takes too long to do
+	// it for every pattern, so that waits until half of the bytes are read.
+	//
+	// It is not certain: the map keeps only a hash of the weak pointer, so that
+	// the garbage collector has no pointers to follow there, and a new weak
+	// pointer can be equal to one that was freed. Then a DFA comes too early,
+	// which changes no result.
 	h := maphash.Comparable(coldSeed, p)
-	n += w.cold[h]
+	c := w.cold[h]
+	c.bytes = int32(min(int(c.bytes)+min(n, dfaWarmUp), dfaWarmUp)) // no more, as it could overflow
+	if int(c.bytes) >= dfaWarmUp/2 && n < dfaWarmUp {
+		if now := uint32(maphash.Comparable(coldSeed, weak.Make(p))) | 1; c.prog != now {
+			if c.prog != 0 {
+				c.bytes = int32(n) // some were for another pattern
+			}
+			c = coldCount{min(c.bytes, int32(dfaWarmUp-1)), now}
+		}
+	}
 	if len(w.cold) >= dfaMaxCold {
 		clear(w.cold)
 	}
-	w.cold[h] = n
-	return n >= dfaWarmUp
+	w.cold[h] = c
+	return int(c.bytes) >= dfaWarmUp
 }
 
 // findDFA returns the place of the match that Go prefers of those that start at

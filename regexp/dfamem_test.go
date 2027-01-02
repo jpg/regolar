@@ -6,6 +6,7 @@ package regexp
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"runtime"
 	"strings"
@@ -213,5 +214,53 @@ func TestDFATooLarge(t *testing.T) {
 				t.Errorf("%s: %v allocations for each two searches", tt.name, n)
 			}
 		}()
+	}
+}
+
+// TestDFAFreedPatterns checks that a pattern with the address of one that was
+// freed seldom gets a DFA for what the two have read together.
+func TestDFAFreedPatterns(t *testing.T) {
+	dropDFAWorkers(t)
+	s := strings.Repeat("some text ", dfaWarmUp/20)
+	const patterns = 5000
+	early := 0
+	for i := range patterns {
+		re := MustCompile(`[a-z]+\d`)
+		if re.MatchString(s) || re.MatchString(s[:200]) {
+			t.Fatal("found a match")
+		}
+		w := findDFAWorker()
+		if w.dfas[re.prog] != nil {
+			early++
+		}
+		putDFAWorker(w)
+		if i%10 == 0 {
+			runtime.GC()
+		}
+	}
+	if early > patterns/20 {
+		t.Errorf("%d of %d patterns got a DFA before they had read enough", early, patterns)
+	}
+}
+
+// TestDFAWarmStays checks that a pattern stays warm if it never gets a DFA,
+// as when there is no room, and so counts at every search.
+func TestDFAWarmStays(t *testing.T) {
+	p := MustCompile(`[a-z]+\d`).prog
+	w := newDFAWorker()
+	for range 4 {
+		w.warm(p, 1500)
+	}
+	for h, c := range w.cold {
+		if int(c.bytes) > dfaWarmUp {
+			t.Errorf("counted %d bytes, more than dfaWarmUp", c.bytes)
+			c.bytes = math.MaxInt32 - 2000 // where this leads to
+			w.cold[h] = c
+		}
+	}
+	for i := range 4 {
+		if !w.warm(p, 1500) {
+			t.Fatalf("search %d: the pattern is cold again", i)
+		}
 	}
 }
