@@ -23,7 +23,7 @@ var (
 	// A DFA that reads fewer bytes than this for each state it makes is no
 	// faster than the other matchers. When its table fills, this many
 	// searches go to them, and if that repeats, twice as many each time.
-	dfaBytesPerState = 20
+	dfaBytesPerState = 8
 	dfaSkip          = 64
 	dfaMaxSkip       = 4096
 
